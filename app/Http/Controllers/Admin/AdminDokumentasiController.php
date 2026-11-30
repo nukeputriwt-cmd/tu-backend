@@ -32,7 +32,7 @@ class AdminDokumentasiController extends Controller
             $q->where('kategori', $k);
         }
         if ($c = trim((string) $request->query('cari'))) {
-            $q->where('nama', 'like', '%' . addcslashes($c, '%_\\') . '%');
+            $q->where('nama', 'ilike', '%' . addcslashes($c, '%_\\') . '%');
         }
 
         return response()->json($q->get()->map(fn ($l) => $this->bentukLokasi($l)));

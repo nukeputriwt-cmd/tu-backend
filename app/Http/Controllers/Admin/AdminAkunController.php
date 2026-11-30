@@ -25,8 +25,8 @@ class AdminAkunController extends Controller
         if ($cari = trim((string) $request->query('cari'))) {
             $cari = addcslashes($cari, '%_\\');
             $q->where(function ($w) use ($cari) {
-                $w->where('name', 'like', "%{$cari}%")
-                  ->orWhere('username', 'like', "%{$cari}%");
+                $w->where('name', 'ilike', "%{$cari}%")
+                  ->orWhere('username', 'ilike', "%{$cari}%");
             });
         }
 

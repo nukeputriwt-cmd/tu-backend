@@ -18,9 +18,9 @@ class AdminSiswaController extends Controller
 
         if ($q !== '') {
             $like = str_replace(['%', '_'], ['\%', '\_'], $q);
-            $query->where(fn ($w) => $w->where('nis', 'like', "{$like}%")
-                ->orWhere('nama', 'like', "%{$like}%")
-                ->orWhere('kelas', 'like', "%{$like}%"));
+            $query->where(fn ($w) => $w->where('nis', 'ilike', "{$like}%")
+                ->orWhere('nama', 'ilike', "%{$like}%")
+                ->orWhere('kelas', 'ilike', "%{$like}%"));
         }
 
         $p = $query->paginate(25);
