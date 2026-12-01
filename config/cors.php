@@ -10,7 +10,9 @@ return [
         'http://localhost:5173',
     ],
 
-    'allowed_origins_patterns' => [],
+    'allowed_origins_patterns' => [
+        '#^https://layanan-tu-sman104.*\.vercel\.app$#',
+    ],
 
     'allowed_headers' => ['*'],
 
