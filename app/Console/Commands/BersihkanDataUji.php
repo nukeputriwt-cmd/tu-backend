@@ -79,7 +79,11 @@ class BersihkanDataUji extends Command
 
             Pengajuan::query()->delete(); // riwayat dan lampiran ikut terhapus lewat foreign key
             try {
-                DB::statement('ALTER TABLE pengajuan AUTO_INCREMENT = 1'); // nomor TU- mulai dari 00001 lagi
+                if (DB::getDriverName() === 'pgsql') {
+                    DB::statement('ALTER SEQUENCE pengajuan_id_seq RESTART WITH 1');
+                } else {
+                    DB::statement('ALTER TABLE pengajuan AUTO_INCREMENT = 1'); // nomor TU- mulai dari 00001 lagi
+                }
             } catch (\Throwable) {
             }
             $this->info('Pengajuan dibersihkan.');
