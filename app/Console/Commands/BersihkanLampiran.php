@@ -33,7 +33,7 @@ class BersihkanLampiran extends Command
                 ->chunkById(100, function ($baris) use ($uji, &$total) {
                     foreach ($baris as $l) {
                         if (!$uji) {
-                            Storage::disk('public')->delete($l->path);
+                            Storage::disk($l->storageDiskName())->delete($l->path);
                             $l->forceFill(['dihapus_pada' => now()])->save();
                         }
                         $total++;

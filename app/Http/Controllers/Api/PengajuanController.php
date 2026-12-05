@@ -8,9 +8,11 @@ use App\Models\PengajuanLampiran;
 use App\Support\FormSurat;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\Crypt;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class PengajuanController extends Controller
 {
@@ -32,23 +34,29 @@ class PengajuanController extends Controller
     {
         $data = $this->validasi($request, true);
         $user = $request->user();
+        $filePrivatTersimpan = [];
 
-        $pengajuan = DB::transaction(function () use ($data, $request, $user) {
-            $p = Pengajuan::create([
-                'user_id' => $user->id,
-                'jenis' => $data['jenis'],
-                'perihal' => trim($data['perihal']),
-                'tanggal_dibutuhkan' => $data['tanggal'],
-                'keterangan' => $data['keterangan'] ?? null,
-                'data' => $data['data'] ?? null,
-            ]);
+        try {
+            $pengajuan = DB::transaction(function () use ($data, $request, $user, &$filePrivatTersimpan) {
+                $p = Pengajuan::create([
+                    'user_id' => $user->id,
+                    'jenis' => $data['jenis'],
+                    'perihal' => trim($data['perihal']),
+                    'tanggal_dibutuhkan' => $data['tanggal'],
+                    'keterangan' => $data['keterangan'] ?? null,
+                    'data' => $data['data'] ?? null,
+                ]);
 
-            $p->update(['nomor' => sprintf('TU-%s-%05d', now()->format('Y'), $p->id)]);
-            $this->simpanLampiran($p, $request->file('lampiran', []));
-            $p->catat('Pengajuan terkirim', 'Menunggu', $user->name);
+                $p->update(['nomor' => sprintf('TU-%s-%05d', now()->format('Y'), $p->id)]);
+                $this->simpanLampiran($p, $request->file('lampiran', []), $filePrivatTersimpan);
+                $p->catat('Pengajuan terkirim', 'Menunggu', $user->name);
 
-            return $p;
-        });
+                return $p;
+            });
+        } catch (\Throwable $e) {
+            $this->hapusFilePrivatGagal($filePrivatTersimpan);
+            throw $e;
+        }
 
         return response()->json($pengajuan->fresh(['user', 'riwayat', 'lampiran'])->tampil(), 201);
     }
@@ -85,33 +93,39 @@ if (FormSurat::wajibLampiran($request->user()->role, $data['jenis']) && $jumlah 
     return response()->json(['message' => 'Jenis surat ini wajib melampirkan dokumen pendukung.'], 422);
 }
 
-        $hapusPath = [];
+        $hapusLampiran = [];
+        $filePrivatTersimpan = [];
 
-        DB::transaction(function () use ($pengajuan, $data, $request, $tetap, $baru, &$hapusPath) {
-            $pengajuan->update([
-                'jenis' => $data['jenis'],
-                'perihal' => trim($data['perihal']),
-                'tanggal_dibutuhkan' => $data['tanggal'],
-                'keterangan' => $data['keterangan'] ?? null,
-                'data' => $data['data'] ?? null,
-                'status' => 'Menunggu',
-                'catatan_field' => null,
-                'revisi' => $pengajuan->revisi + 1,
-            ]);
+        try {
+            DB::transaction(function () use ($pengajuan, $data, $request, $tetap, $baru, &$hapusLampiran, &$filePrivatTersimpan) {
+                $pengajuan->update([
+                    'jenis' => $data['jenis'],
+                    'perihal' => trim($data['perihal']),
+                    'tanggal_dibutuhkan' => $data['tanggal'],
+                    'keterangan' => $data['keterangan'] ?? null,
+                    'data' => $data['data'] ?? null,
+                    'status' => 'Menunggu',
+                    'catatan_field' => null,
+                    'revisi' => $pengajuan->revisi + 1,
+                ]);
 
-            foreach ($pengajuan->lampiran as $l) {
-                if (!in_array($l->id, $tetap, true)) {
-                    $hapusPath[] = $l->path;
-                    $l->delete();
+                foreach ($pengajuan->lampiran as $l) {
+                    if (!in_array($l->id, $tetap, true)) {
+                        $hapusLampiran[] = $l;
+                        $l->delete();
+                    }
                 }
-            }
 
-            $this->simpanLampiran($pengajuan, $baru);
-            $pengajuan->catat('Dikirim ulang', 'Menunggu', $request->user()->name);
-        });
+                $this->simpanLampiran($pengajuan, $baru, $filePrivatTersimpan);
+                $pengajuan->catat('Dikirim ulang', 'Menunggu', $request->user()->name);
+            });
+        } catch (\Throwable $e) {
+            $this->hapusFilePrivatGagal($filePrivatTersimpan);
+            throw $e;
+        }
 
-        foreach ($hapusPath as $path) {
-            Storage::disk('public')->delete($path);
+        foreach ($hapusLampiran as $lampiran) {
+            Storage::disk($lampiran->storageDiskName())->delete($lampiran->path);
         }
 
         return response()->json($pengajuan->fresh(['user', 'riwayat', 'lampiran'])->tampil());
@@ -123,13 +137,25 @@ if (FormSurat::wajibLampiran($request->user()->role, $data['jenis']) && $jumlah 
         $this->izinkan($request, $lampiran->pengajuan);
 
         abort_if($lampiran->dihapus_pada, 410, 'Lampiran sudah dihapus sesuai kebijakan retensi.');
-        abort_unless(Storage::disk('public')->exists($lampiran->path), 404, 'File tidak ditemukan.');
+
+        try {
+            $disk = Storage::disk($lampiran->storageDiskName());
+            $fileTersedia = $disk->exists($lampiran->path);
+        } catch (\Throwable $exception) {
+            $this->logLampiranFailure($exception);
+
+            return response()->json(['message' => 'File tidak dapat dibuka.'], 500);
+        }
+
+        abort_unless($fileTersedia, 404, 'File tidak ditemukan.');
 
         if ($lampiran->terenkripsi) {
             try {
-                $isi = Crypt::decryptString(Storage::disk('public')->get($lampiran->path));
-            } catch (\Throwable) {
-                abort(500, 'File tidak dapat dibuka.');
+                $isi = Crypt::decryptString($disk->get($lampiran->path));
+            } catch (\Throwable $exception) {
+                $this->logLampiranFailure($exception);
+
+                return response()->json(['message' => 'File tidak dapat dibuka.'], 500);
             }
 
             return response($isi, 200, [
@@ -140,7 +166,64 @@ if (FormSurat::wajibLampiran($request->user()->role, $data['jenis']) && $jumlah 
             ]);
         }
 
-        return Storage::disk('public')->response($lampiran->path, $lampiran->nama_asli);
+        $stream = null;
+
+        try {
+            $response = $disk->response($lampiran->path, $lampiran->nama_asli);
+            if (!$response instanceof StreamedResponse) {
+                throw new \RuntimeException('Respons file bukan streamed response.');
+            }
+
+            $stream = $disk->readStream($lampiran->path);
+            if (!is_resource($stream)) {
+                throw new \RuntimeException('Stream file tidak dapat dibuka.');
+            }
+
+            $response->setCallback(function () use ($stream): void {
+                try {
+                    while (true) {
+                        $chunk = @fread($stream, 64 * 1024);
+
+                        if ($chunk === false) {
+                            throw new \RuntimeException('Pembacaan stream file gagal.');
+                        }
+
+                        if ($chunk === '') {
+                            if (@feof($stream)) {
+                                break;
+                            }
+
+                            throw new \RuntimeException('Stream file berhenti sebelum EOF.');
+                        }
+
+                        echo $chunk;
+                    }
+                } catch (\Throwable $exception) {
+                    $this->logLampiranFailure($exception);
+                } finally {
+                    if (is_resource($stream)) {
+                        @fclose($stream);
+                    }
+                }
+            });
+
+            return $response;
+        } catch (\Throwable $exception) {
+            if (is_resource($stream)) {
+                @fclose($stream);
+            }
+
+            $this->logLampiranFailure($exception);
+
+            return response()->json(['message' => 'File tidak dapat dibuka.'], 500);
+        }
+    }
+
+    private function logLampiranFailure(\Throwable $exception): void
+    {
+        Log::warning('lampiran.response_failed', [
+            'exception' => class_basename($exception),
+        ]);
     }
 
 /** Guru/tendik dan siswa: form khusus per jenis surat. */
@@ -194,14 +277,42 @@ private function validasi(Request $request, bool $baru): array
         abort_unless($u->punyaIzin('pengajuan') || $pengajuan->user_id === $u->id, 403, 'Anda tidak memiliki akses.');
     }
 
-    private function simpanLampiran(Pengajuan $p, array $files): void
+    private function simpanLampiran(Pengajuan $p, array $files, array &$filePrivatTersimpan): void
     {
         foreach ($files as $f) {
+            $path = $f->store(PengajuanLampiran::PRIVATE_PATH_PREFIX . "pengajuan/{$p->id}", 'lampiran_private');
+            if (!is_string($path) || trim($path) === '') {
+                throw new \RuntimeException('Gagal menyimpan file lampiran.');
+            }
+
+            $filePrivatTersimpan[] = $path;
+            if (!str_starts_with($path, PengajuanLampiran::PRIVATE_PATH_PREFIX)) {
+                throw new \RuntimeException('Path file lampiran privat tidak valid.');
+            }
+
             $p->lampiran()->create([
                 'nama_asli' => $f->getClientOriginalName(),
-                'path' => $f->store("pengajuan/{$p->id}", 'public'),
+                'path' => $path,
                 'ukuran' => $f->getSize(),
             ]);
+        }
+    }
+
+    private function hapusFilePrivatGagal(array $paths): void
+    {
+        foreach ($paths as $path) {
+            try {
+                if (!Storage::disk('lampiran_private')->delete($path)) {
+                    Log::error('Gagal membersihkan file lampiran privat setelah transaksi gagal.', [
+                        'path' => $path,
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                Log::error('Gagal membersihkan file lampiran privat setelah transaksi gagal.', [
+                    'path' => $path,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
     }
 }

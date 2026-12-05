@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Pengajuan;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use App\Models\AuditLog;
 
 class AdminPengajuanController extends Controller
@@ -150,39 +151,55 @@ private const KOLOM = [
         }
 
         $catatan = [];
+        $filePrivatTersimpan = [];
 
-        DB::transaction(function () use ($pengajuan, $files, $p, $mode, $v, $request, &$catatan) {
-            foreach ($files as $f) {
-                $pengajuan->hasil()->create([
-                    'jenis' => 'hasil',
-                    'nama_asli' => $f->getClientOriginalName(),
-                    'path' => $f->store("pengajuan/{$pengajuan->id}/hasil", 'public'),
-                    'ukuran' => $f->getSize(),
-                ]);
-            }
-            if ($files) {
-                $catatan[] = count($files) . ' dokumen hasil ditambahkan.';
-            }
+        try {
+            DB::transaction(function () use ($pengajuan, $files, $p, $mode, $v, $request, &$catatan, &$filePrivatTersimpan) {
+                foreach ($files as $f) {
+                    $path = $f->store(PengajuanLampiran::PRIVATE_PATH_PREFIX . "pengajuan/{$pengajuan->id}/hasil", 'lampiran_private');
+                    if (!is_string($path) || trim($path) === '') {
+                        throw new \RuntimeException('Gagal menyimpan dokumen hasil.');
+                    }
 
-            if (!empty($v['hapus_pengambilan'])) {
-                $pengajuan->update(['pengambilan' => null]);
-                $catatan[] = 'Petunjuk pengambilan dihapus.';
-            } elseif ($mode) {
-                $isi = ['mode' => $mode, 'catatan' => trim($p['catatan'] ?? '')];
-                if ($mode === 'ambil') {
-                    $isi += [
-                        'tanggal' => $p['tanggal'] ?? null,
-                        'jam_mulai' => $p['jam_mulai'] ?? null,
-                        'jam_selesai' => $p['jam_selesai'] ?? null,
-                        'lokasi' => trim($p['lokasi'] ?? '') ?: 'Kantor Tata Usaha',
-                    ];
+                    $filePrivatTersimpan[] = $path;
+                    if (!str_starts_with($path, PengajuanLampiran::PRIVATE_PATH_PREFIX)) {
+                        throw new \RuntimeException('Path dokumen hasil privat tidak valid.');
+                    }
+
+                    $pengajuan->hasil()->create([
+                        'jenis' => 'hasil',
+                        'nama_asli' => $f->getClientOriginalName(),
+                        'path' => $path,
+                        'ukuran' => $f->getSize(),
+                    ]);
                 }
-                $pengajuan->update(['pengambilan' => array_filter($isi, fn ($x) => $x !== null && $x !== '')]);
-                $catatan[] = $pengajuan->fresh()->ringkasPengambilan();
-            }
+                if ($files) {
+                    $catatan[] = count($files) . ' dokumen hasil ditambahkan.';
+                }
 
-            $pengajuan->catat('Hasil diperbarui', $pengajuan->status, $request->user()->name, implode(' ', array_filter($catatan)) ?: null);
-        });
+                if (!empty($v['hapus_pengambilan'])) {
+                    $pengajuan->update(['pengambilan' => null]);
+                    $catatan[] = 'Petunjuk pengambilan dihapus.';
+                } elseif ($mode) {
+                    $isi = ['mode' => $mode, 'catatan' => trim($p['catatan'] ?? '')];
+                    if ($mode === 'ambil') {
+                        $isi += [
+                            'tanggal' => $p['tanggal'] ?? null,
+                            'jam_mulai' => $p['jam_mulai'] ?? null,
+                            'jam_selesai' => $p['jam_selesai'] ?? null,
+                            'lokasi' => trim($p['lokasi'] ?? '') ?: 'Kantor Tata Usaha',
+                        ];
+                    }
+                    $pengajuan->update(['pengambilan' => array_filter($isi, fn ($x) => $x !== null && $x !== '')]);
+                    $catatan[] = $pengajuan->fresh()->ringkasPengambilan();
+                }
+
+                $pengajuan->catat('Hasil diperbarui', $pengajuan->status, $request->user()->name, implode(' ', array_filter($catatan)) ?: null);
+            });
+        } catch (\Throwable $e) {
+            $this->hapusFileHasilPrivatGagal($filePrivatTersimpan);
+            throw $e;
+        }
 
         return response()->json($pengajuan->fresh(['user', 'riwayat', 'lampiran'])->tampil());
     }
@@ -191,10 +208,28 @@ private const KOLOM = [
     {
         abort_unless($lampiran->pengajuan_id === $pengajuan->id && $lampiran->jenis === 'hasil', 404, 'Dokumen tidak ditemukan.');
 
-        Storage::disk('public')->delete($lampiran->path);
+        Storage::disk($lampiran->storageDiskName())->delete($lampiran->path);
         $lampiran->delete();
         $pengajuan->catat('Dokumen hasil dihapus', $pengajuan->status, $request->user()->name, $lampiran->nama_asli);
 
         return response()->json($pengajuan->fresh(['user', 'riwayat', 'lampiran'])->tampil());
+    }
+
+    private function hapusFileHasilPrivatGagal(array $paths): void
+    {
+        foreach ($paths as $path) {
+            try {
+                if (!Storage::disk('lampiran_private')->delete($path)) {
+                    Log::error('Gagal membersihkan dokumen hasil privat setelah transaksi gagal.', [
+                        'path' => $path,
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                Log::error('Gagal membersihkan dokumen hasil privat setelah transaksi gagal.', [
+                    'path' => $path,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
     }
     }

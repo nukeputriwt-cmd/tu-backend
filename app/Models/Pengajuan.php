@@ -129,6 +129,7 @@ public const LABEL = [
                 'id' => $l->id,
                 'nama' => $l->nama_asli,
                 'path' => '/pengajuan/lampiran/' . $l->id,
+                'ukuran_bytes' => (int) $l->ukuran,
             ])->values()->all();
 
             $data['hasil'] = $this->hasil->map(fn ($l) => [

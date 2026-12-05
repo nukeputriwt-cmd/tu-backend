@@ -8,9 +8,9 @@ return [
         'cek_gagal_maks'   => 5,                                   // salah PIN per kode
         'cek_ip_maks'      => 20,                                  // salah PIN per IP
         'cek_kunci_menit'  => 15,
-        'maks_file'        => 3,
-        'maks_kb'          => 5120,    // 5 MB per file
-        'maks_total_kb'    => 15360,   // 15 MB total
+        'maks_file'        => 5,
+        'maks_kb'          => 2048,    // 2 MB per file
+        'maks_total_kb'    => 10240,  // 10 MB total
         'maks_megapiksel'  => 24,
     ],
     'retensi' => [
