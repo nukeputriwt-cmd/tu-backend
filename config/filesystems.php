@@ -39,11 +39,17 @@ return [
         ],
 
         'lampiran_private' => [
-            'driver' => 'local',
+            'driver' => env('LAMPIRAN_PRIVATE_DRIVER', 'local'),
             'root' => env('LAMPIRAN_PRIVATE_ROOT', storage_path('app/private/lampiran')),
-            'serve' => false,
+            'key' => env('SUPABASE_S3_KEY'),
+            'secret' => env('SUPABASE_S3_SECRET'),
+            'region' => env('SUPABASE_S3_REGION', 'ap-southeast-1'),
+            'bucket' => env('SUPABASE_PRIVATE_BUCKET'),
+            'endpoint' => env('SUPABASE_S3_ENDPOINT'),
+            'use_path_style_endpoint' => true,
             'throw' => false,
             'report' => false,
+            'serve' => false,
         ],
 
         'public' => env('SUPABASE_S3_KEY') ? [
