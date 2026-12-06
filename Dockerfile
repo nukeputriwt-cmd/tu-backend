@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y \
     libzip-dev \
     libpq-dev \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
-    && docker-php-ext-install -j$(nproc) gd pdo_pgsql pgsql zip bcmath exif \
+    && docker-php-ext-install -j$(nproc) gd pdo_mysql pdo_pgsql pgsql zip bcmath exif \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
