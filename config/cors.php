@@ -3,7 +3,7 @@
 return [
         'paths' => ['*'],
 
-    'allowed_methods' => ['*'],
+    'allowed_methods' => ['GET', 'POST', 'PUT', 'DELETE'],
 
     'allowed_origins' => [
         'https://layanan-tu-sman104.vercel.app',
@@ -14,7 +14,7 @@ return [
         '#^https://layanan-tu-sman104.*\.vercel\.app$#',
     ],
 
-    'allowed_headers' => ['*'],
+    'allowed_headers' => ['Accept', 'Content-Type', 'Authorization'],
 
     'exposed_headers' => [],
 

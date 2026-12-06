@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\Storage;
 class BersihkanDataUji extends Command
 {
     protected $signature = 'data:bersihkan-uji
-        {--pengajuan : Hapus semua pengajuan, riwayat, dan file lampiran}
+        {--pengajuan : Hapus semua pengajuan (termasuk pengajuan asli), riwayat, dan file lampiran}
         {--audit : Kosongkan log audit}
         {--akun : Hapus semua akun non-admin}
         {--simpan= : Username akun yang tetap disimpan, pisah koma (dipakai bersama --akun)}
@@ -26,6 +26,10 @@ class BersihkanDataUji extends Command
         $pengajuan = (bool) $this->option('pengajuan');
         $audit = (bool) $this->option('audit');
         $akun = (bool) $this->option('akun');
+
+        if ($pengajuan) {
+            $this->warn('PERINGATAN: Opsi --pengajuan menghapus seluruh pengajuan, termasuk pengajuan asli; bukan hanya data uji.');
+        }
 
         if (!$pengajuan && !$audit && !$akun) {
             $this->error('Pilih minimal satu: --pengajuan, --audit, atau --akun.');
@@ -66,17 +70,13 @@ class BersihkanDataUji extends Command
         }
 
         if ($pengajuan) {
-            $disk = Storage::disk('public');
-            PengajuanLampiran::query()->chunkById(200, function ($baris) use ($disk) {
+            PengajuanLampiran::query()->chunkById(200, function ($baris) {
                 foreach ($baris as $l) {
                     if ($l->path) {
-                        $disk->delete($l->path);
+                        Storage::disk($l->storageDiskName())->delete($l->path);
                     }
                 }
             });
-            $disk->deleteDirectory('pengajuan');
-            $disk->deleteDirectory('tamu');
-
             Pengajuan::query()->delete(); // riwayat dan lampiran ikut terhapus lewat foreign key
             try {
                 if (DB::getDriverName() === 'pgsql') {

@@ -56,29 +56,6 @@ class TamuPengajuanController extends Controller
         $data = $this->validasi($request, $layanan);
         $files = $request->file('lampiran', []);
 
-        $data = $request->validate([
-            'pemohon_nama' => 'required|string|min:3|max:100',
-            'pemohon_wa' => ['required', 'regex:/^628\d{8,11}$/'],
-            'hubungan' => 'required|in:' . implode(',', self::HUBUNGAN),
-            'nis' => 'nullable|digits_between:5,20',
-            'tanggal' => 'required|date|after_or_equal:today',
-            'keterangan' => 'required|string|min:10|max:1000',
-            'lampiran' => [$layanan->wajib_lampiran ? 'required' : 'nullable', 'array', 'max:' . $c['maks_file']],
-            'lampiran.*' => 'file|mimes:jpg,jpeg,png|max:' . $c['maks_kb'],
-        ], [
-            'pemohon_wa.regex' => 'Nomor WhatsApp tidak valid. Contoh: 081234567890.',
-            'lampiran.required' => 'Dokumen persyaratan wajib diunggah.',
-            'lampiran.max' => 'Maksimal ' . $c['maks_file'] . ' file.',
-            'lampiran.*.mimes' => 'Hanya file JPG atau PNG yang diterima.',
-            'lampiran.*.max' => 'Ukuran satu file maksimal ' . round($c['maks_kb'] / 1024) . ' MB.',
-            'tanggal.after_or_equal' => 'Tanggal tidak boleh sebelum hari ini.',
-        ]);
-
-        $files = $request->file('lampiran', []);
-        if (array_sum(array_map(fn ($f) => $f->getSize(), $files)) > $c['maks_total_kb'] * 1024) {
-            throw ValidationException::withMessages(['lampiran' => 'Total ukuran lampiran maksimal ' . round($c['maks_total_kb'] / 1024) . ' MB.']);
-        }
-
         $wa = $data['pemohon_wa'];
 
         // Batas per nomor WhatsApp
@@ -95,17 +72,17 @@ class TamuPengajuanController extends Controller
             return response()->json(['message' => 'Pengajuan serupa baru saja dikirim. Cek WhatsApp/kode Anda atau tunggu beberapa menit.'], 409);
         }
 
-        // Validasi isi gambar, buang metadata (decode lalu encode ulang). Semua atau tidak sama sekali.
-        $gambar = array_map(fn ($f) => $this->bersihkan($f), $files);
+        // Gambar dibersihkan, PDF dipertahankan apa adanya. Semua atau tidak sama sekali.
+        $lampiran = array_map(fn ($f) => $this->prosesLampiran($f), $files);
 
         RateLimiter::hit($kIp, 3600);
         RateLimiter::hit($kWa, 86400);
 
-        $disk = Storage::disk('public');
+        $disk = Storage::disk('lampiran_private');
         $tersimpan = [];
 
         try {
-            [$p, $pin] = DB::transaction(function () use ($data, $layanan, $gambar, $disk, $ip, &$tersimpan) {
+            [$p, $pin] = DB::transaction(function () use ($data, $layanan, $lampiran, $disk, $ip, &$tersimpan) {
                 $kode = $this->kodeUnik();
                 $pin = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
 
@@ -133,10 +110,12 @@ class TamuPengajuanController extends Controller
 
                 $p->catat(Pengajuan::LABEL['Menunggu'] ?? 'Pengajuan terkirim', 'Menunggu', 'Pemohon (tamu)');
 
-                foreach ($gambar as $i => $g) {
-                    $path = 'tamu/' . Str::random(40) . '.bin';
-                    $disk->put($path, Crypt::encryptString($g['isi']));
+                foreach ($lampiran as $i => $g) {
+                    $path = PengajuanLampiran::PRIVATE_PATH_PREFIX . 'tamu/' . Str::random(40) . '.bin';
                     $tersimpan[] = $path;
+                    if (!$disk->put($path, Crypt::encryptString($g['isi']))) {
+                        throw new \RuntimeException('Gagal menyimpan file lampiran.');
+                    }
 
                     (new PengajuanLampiran())->forceFill([
                         'pengajuan_id' => $p->id,
@@ -295,16 +274,18 @@ class TamuPengajuanController extends Controller
         }
 
         $request->merge(['pemohon_wa' => $this->normalisasiWa((string) $request->input('pemohon_wa'))]);
-        $data = $this->validasi($request, $layanan, $p->lampiran()->exists());
+        $files = $request->file('lampiran', []);
+        $adaLampiranLama = $p->lampiran()->exists();
+        $data = $this->validasi($request, $layanan, $adaLampiranLama);
 
-        $gambar = array_map(fn ($f) => $this->bersihkan($f), $request->file('lampiran', []));
+        $lampiran = array_map(fn ($f) => $this->prosesLampiran($f), $files);
 
-        $disk = Storage::disk('public');
+        $disk = Storage::disk('lampiran_private');
         $tersimpan = [];
         $hapus = [];
 
         try {
-            DB::transaction(function () use ($p, $data, $gambar, $disk, &$tersimpan, &$hapus) {
+            DB::transaction(function () use ($p, $data, $lampiran, $disk, &$tersimpan, &$hapus) {
                 $p->forceFill([
                     'perihal' => $p->jenis . ' - ' . $data['pemohon_nama'],
                     'tanggal_dibutuhkan' => $data['tanggal'],
@@ -320,12 +301,12 @@ class TamuPengajuanController extends Controller
                     ]),
                 ])->save();
 
-                if ($gambar) {
+                if ($lampiran) {
                     foreach ($p->lampiran as $lama) {
-                        $hapus[] = $lama->path;
+                        $hapus[] = $lama;
                         $lama->forceFill(['dihapus_pada' => now()])->save();
                     }
-                    $this->simpanGambar($p, $gambar, $disk, $tersimpan);
+                    $this->simpanLampiran($p, $lampiran, $disk, $tersimpan);
                 }
 
                 $p->catat('Diperbaiki pemohon', 'Menunggu', 'Pemohon (tamu)');
@@ -339,8 +320,8 @@ class TamuPengajuanController extends Controller
             return response()->json(['message' => 'Perbaikan gagal disimpan. Silakan coba lagi.'], 500);
         }
 
-        foreach ($hapus as $x) {
-            $disk->delete($x); // file lama dihapus setelah data baru tersimpan
+        foreach ($hapus as $lampiranLama) {
+            Storage::disk($lampiranLama->storageDiskName())->delete($lampiranLama->path);
         }
 
         Log::info('tamu.perbaikan', ['kode' => $p->nomor]);
@@ -361,12 +342,12 @@ class TamuPengajuanController extends Controller
             'tanggal' => 'required|date|after_or_equal:today',
             'keterangan' => 'required|string|min:10|max:1000',
             'lampiran' => [$layanan->wajib_lampiran && !$adaLampiranLama ? 'required' : 'nullable', 'array', 'max:' . $c['maks_file']],
-            'lampiran.*' => 'file|mimes:jpg,jpeg,png|max:' . $c['maks_kb'],
+            'lampiran.*' => 'file|mimes:pdf,jpg,jpeg,png|max:' . $c['maks_kb'],
         ], [
             'pemohon_wa.regex' => 'Nomor WhatsApp tidak valid. Contoh: 081234567890.',
             'lampiran.required' => 'Dokumen persyaratan wajib diunggah.',
             'lampiran.max' => 'Maksimal ' . $c['maks_file'] . ' file.',
-            'lampiran.*.mimes' => 'Hanya file JPG atau PNG yang diterima.',
+            'lampiran.*.mimes' => 'Hanya file PDF, JPG, atau PNG yang diterima.',
             'lampiran.*.max' => 'Ukuran satu file maksimal ' . round($c['maks_kb'] / 1024) . ' MB.',
             'tanggal.after_or_equal' => 'Tanggal tidak boleh sebelum hari ini.',
         ]);
@@ -379,13 +360,15 @@ class TamuPengajuanController extends Controller
         return $data;
     }
 
-    /** Simpan gambar yang sudah dibersihkan: terenkripsi, nama acak. */
-    private function simpanGambar(Pengajuan $p, array $gambar, $disk, array &$tersimpan): void
+    /** Simpan lampiran yang sudah diproses: terenkripsi, nama acak. */
+    private function simpanLampiran(Pengajuan $p, array $lampiran, $disk, array &$tersimpan): void
     {
-        foreach ($gambar as $i => $g) {
-            $path = 'tamu/' . Str::random(40) . '.bin';
-            $disk->put($path, Crypt::encryptString($g['isi']));
+        foreach ($lampiran as $i => $g) {
+            $path = PengajuanLampiran::PRIVATE_PATH_PREFIX . 'tamu/' . Str::random(40) . '.bin';
             $tersimpan[] = $path;
+            if (!$disk->put($path, Crypt::encryptString($g['isi']))) {
+                throw new \RuntimeException('Gagal menyimpan file lampiran.');
+            }
 
             (new PengajuanLampiran())->forceFill([
                 'pengajuan_id' => $p->id,
@@ -396,6 +379,35 @@ class TamuPengajuanController extends Controller
                 'terenkripsi' => true,
             ])->save();
         }
+    }
+
+    private function prosesLampiran(UploadedFile $f): array
+    {
+        $galat = fn (string $m) => ValidationException::withMessages(['lampiran' => $m]);
+        $path = $f->getRealPath();
+        if ($path === false) {
+            throw $galat('File lampiran tidak dapat dibaca.');
+        }
+
+        $mime = (new \finfo(FILEINFO_MIME_TYPE))->file($path);
+        if ($mime === 'application/pdf') {
+            $isi = @file_get_contents($path);
+            if ($isi === false) {
+                throw $galat('File PDF tidak dapat dibaca.');
+            }
+            // Signature awal tidak memvalidasi struktur PDF atau mendeteksi malware.
+            if (strpos(substr($isi, 0, 1024), '%PDF-') === false) {
+                throw $galat('Isi file bukan PDF yang valid.');
+            }
+
+            return ['isi' => $isi, 'mime' => 'application/pdf', 'ext' => 'pdf'];
+        }
+
+        if (in_array($mime, ['image/jpeg', 'image/png'], true)) {
+            return $this->bersihkan($f);
+        }
+
+        throw $galat('Hanya file PDF, JPG, atau PNG yang diterima.');
     }
 
     private function tindakLanjut(Pengajuan $p): string
