@@ -36,6 +36,7 @@ use App\Http\Controllers\Admin\AdminResetController;
 use App\Http\Controllers\Api\LayananPengajuanController;
 use App\Http\Controllers\Api\TamuPengajuanController;
 use App\Http\Controllers\Admin\AdminLayananPengajuanController;
+use App\Http\Controllers\Api\KunjunganController;
 
 // Publik
 Route::post('/login', [AuthController::class, 'login'])->middleware(['throttle:10,1', WajibCaptcha::class]);
@@ -56,6 +57,8 @@ Route::post('/tamu/cek-status', [TamuPengajuanController::class, 'cekStatus'])->
 Route::post('/tamu/data-perbaikan', [TamuPengajuanController::class, 'dataPerbaikan'])->middleware('throttle:30,1');
 Route::post('/tamu/perbaikan', [TamuPengajuanController::class, 'perbaiki'])->middleware('throttle:20,1');
 Route::get('/kontak', [KontakController::class, 'show']);
+Route::post('/kunjungan', [KunjunganController::class, 'catat'])->middleware('throttle:30,1');
+Route::get('/kunjungan', [KunjunganController::class, 'ringkas'])->middleware('throttle:60,1');
 Route::get('/faq', [FaqController::class, 'index']);
 Route::get('/fasilitas', [FasilitasController::class, 'index']);
 Route::get('/fasilitas/lokasi/{lokasi}', [FasilitasController::class, 'lokasi']);

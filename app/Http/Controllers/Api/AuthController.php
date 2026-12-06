@@ -86,7 +86,7 @@ class AuthController extends Controller
     {
         $data = $request->validate([
             'sandi_lama' => 'required|string',
-            'sandi_baru' => ['required', 'string', 'confirmed', Password::min(8)->letters()->numbers()],
+            'sandi_baru' => ['required', 'string', 'confirmed', Password::min(8)->mixedCase()->numbers()->symbols()],
         ], [
             'sandi_lama.required' => 'Kata sandi lama wajib diisi.',
             'sandi_baru.required' => 'Kata sandi baru wajib diisi.',
