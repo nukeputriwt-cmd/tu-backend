@@ -18,7 +18,7 @@ class SiswaController extends Controller
 
         $like = str_replace(['%', '_'], ['\%', '\_'], $q);
 
-        return Siswa::where(fn ($w) => $w->whereRaw('CAST(nis AS TEXT) ILIKE ?', ["{$like}%"])->orWhere('nama', 'ilike', "%{$like}%"))
+        return Siswa::where(fn ($w) => $w->where('nis', 'like', "{$like}%")->orWhere('nama', 'like', "%{$like}%"))
             ->orderBy('nama')
             ->limit(8)
             ->get(['nis', 'nama', 'kelas']);
