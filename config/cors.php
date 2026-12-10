@@ -1,12 +1,16 @@
+
 <?php
 
 return [
-        'paths' => ['*'],
+    'paths' => [
+        'api/*',
+        'sanctum/csrf-cookie',
+    ],
 
-    'allowed_methods' => ['GET', 'POST', 'PUT', 'DELETE'],
+    'allowed_methods' => ['*'],
 
     'allowed_origins' => [
-        'https://layanan-tu-sman104.vercel.app',
+        'https://sman-frontend.vercel.app',
         'http://localhost:5173',
     ],
 
@@ -14,7 +18,7 @@ return [
         '#^https://layanan-tu-sman104.*\.vercel\.app$#',
     ],
 
-    'allowed_headers' => ['Accept', 'Content-Type', 'Authorization'],
+    'allowed_headers' => ['*'],
 
     'exposed_headers' => [],
 
